@@ -31,6 +31,7 @@ public class AppConfig implements WebMvcConfigurer {
     public CacheManager cacheManager() {
         CaffeineCacheManager manager = new CaffeineCacheManager();
         register(manager, CacheNames.SEARCH, Duration.ofMinutes(30), 5_000);
+        register(manager, CacheNames.YT_SEARCH, Duration.ofHours(24), 10_000);
         register(manager, CacheNames.SUGGEST, Duration.ofMinutes(30), 5_000);
         register(manager, CacheNames.FEEDS, Duration.ofHours(6), 200);
         register(manager, CacheNames.CHARTS, Duration.ofHours(1), 10);

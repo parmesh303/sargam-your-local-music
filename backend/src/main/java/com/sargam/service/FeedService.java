@@ -46,6 +46,16 @@ public class FeedService {
 
     @Cacheable(cacheNames = CacheNames.FEEDS, key = "'category:' + #slug", unless = "#result == null || #result.songs().isEmpty()")
     public Optional<CategoryFeed> category(String slug) {
+        return build(slug, true);
+    }
+
+    /** Home page rows do not spend YouTube search quota; videos are resolved when the user plays them. */
+    @Cacheable(cacheNames = CacheNames.FEEDS, key = "'home-section:' + #slug", unless = "#result == null || #result.songs().isEmpty()")
+    public Optional<CategoryFeed> homeSection(String slug) {
+        return build(slug, false);
+    }
+
+    private Optional<CategoryFeed> build(String slug, boolean allowYouTube) {
         return Categories.find(slug).map(def -> {
             int year = Year.now().getValue();
             boolean relative = def.seeds().stream().anyMatch(s -> s.contains("{year}"));
@@ -63,7 +73,7 @@ public class FeedService {
                 }
             }
             boolean karaoke = KARAOKE.equals(slug);
-            if (karaoke && youtube.enabled()) {
+            if (karaoke && allowYouTube && youtube.enabled()) {
                 tasks.put("youtube", () -> youtube.search(SearchQuery.of(seeds.getLast(), 25)));
             }
 

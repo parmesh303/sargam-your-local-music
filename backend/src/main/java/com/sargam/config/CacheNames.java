@@ -2,6 +2,8 @@ package com.sargam.config;
 
 public final class CacheNames {
     public static final String SEARCH = "search";
+    /** YouTube search results live longer than other searches because each one costs 100 quota units. */
+    public static final String YT_SEARCH = "ytSearch";
     public static final String SUGGEST = "suggest";
     public static final String FEEDS = "feeds";
     public static final String CHARTS = "charts";

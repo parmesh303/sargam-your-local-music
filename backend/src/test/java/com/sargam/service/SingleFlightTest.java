@@ -21,6 +21,7 @@ class SingleFlightTest {
         AtomicInteger loads = new AtomicInteger();
         AtomicInteger shared = new AtomicInteger();
         CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch joined = new CountDownLatch(19);
 
         try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
             List<Future<String>> results = new ArrayList<>();
@@ -33,11 +34,16 @@ class SingleFlightTest {
                         Thread.currentThread().interrupt();
                     }
                     return "NJAv_7lHUIU";
-                }, shared::incrementAndGet)));
+                }, () -> {
+                    shared.incrementAndGet();
+                    joined.countDown();
+                })));
             }
-            Thread.sleep(200);
+            assertThat(joined.await(2, TimeUnit.SECONDS)).isTrue();
             release.countDown();
             for (Future<String> r : results) assertThat(r.get()).isEqualTo("NJAv_7lHUIU");
+        } finally {
+            release.countDown();
         }
         assertThat(loads.get()).isEqualTo(1);
         assertThat(shared.get()).isEqualTo(19);
