@@ -57,7 +57,7 @@ public class HomeService {
         var albums = fanOut.async("apple-albums", () -> charts.recentPopularAlbums(12), List.<Album>of());
         var singers = fanOut.async("deezer-singers", this::popularSingers, List.<Artist>of());
         List<CompletableFuture<Optional<CategoryFeed>>> sections = Categories.HOME_SECTIONS.stream()
-                .map(slug -> fanOut.async("feed-" + slug, () -> feeds.category(slug), Optional.<CategoryFeed>empty()))
+                .map(slug -> fanOut.async("feed-" + slug, () -> feeds.homeSection(slug), Optional.<CategoryFeed>empty()))
                 .toList();
 
         List<Song> chart = chartSongs.join();

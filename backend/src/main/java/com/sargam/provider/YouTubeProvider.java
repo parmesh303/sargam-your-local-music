@@ -9,7 +9,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -18,13 +21,19 @@ import com.sargam.config.CacheNames;
 import com.sargam.model.Dtos.Credits;
 import com.sargam.model.Provider;
 import com.sargam.model.ProviderTrack;
+import com.sargam.service.SingleFlight;
 import com.sargam.service.Text;
 import com.fasterxml.jackson.databind.JsonNode;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.util.HtmlUtils;
+import org.springframework.web.util.UriComponentsBuilder;
 
 /**
  * YouTube Data API v3. Default quota is 10,000 units/day and search costs 100 units,
@@ -48,18 +57,32 @@ public class YouTubeProvider implements MusicProvider {
     public static final String ART_TRACK_MARKER = "Provided to YouTube by";
     private static final int LIST_COST = 1;
     private static final String MUSIC_CATEGORY = "10";
+    private static final String BASE_URL = "https://www.googleapis.com/youtube/v3";
+    private static final Logger log = LoggerFactory.getLogger(YouTubeProvider.class);
 
     private final RestClient http;
     private final SargamProperties.YouTube config;
+    private final MeterRegistry meters;
     private final int dailyBudget = 9_000;
     private final AtomicInteger unitsUsed = new AtomicInteger();
     private volatile LocalDate budgetDay = today();
     /** Google has a separate "search queries per day" limit; once hit, only search is blocked until reset. */
     private volatile LocalDate searchBlockedDay;
+    private final SingleFlight<JsonNode> inFlight = new SingleFlight<>();
+    private final Map<String, AtomicLong> callsToday = new ConcurrentHashMap<>();
+    private final AtomicLong sharedToday = new AtomicLong();
+    private final AtomicLong blockedToday = new AtomicLong();
+    private final AtomicLong errorsToday = new AtomicLong();
+    private final AtomicBoolean warnedToday = new AtomicBoolean();
 
-    public YouTubeProvider(RestClient baseRestClient, SargamProperties props) {
+    public YouTubeProvider(RestClient baseRestClient, SargamProperties props, MeterRegistry meters) {
         this.http = baseRestClient.mutate().baseUrl("https://www.googleapis.com/youtube/v3").build();
         this.config = props.youtube();
+        this.meters = meters;
+        Gauge.builder("sargam.youtube.quota.used", this, p -> p.snapshot().unitsUsed())
+                .description("YouTube Data API units used today (resets midnight Pacific)").register(meters);
+        Gauge.builder("sargam.youtube.quota.remaining", this, p -> p.snapshot().unitsRemaining()).register(meters);
+        Gauge.builder("sargam.youtube.search.blocked", this, p -> p.searchAvailable() ? 0 : 1).register(meters);
     }
 
     @Override
@@ -73,13 +96,13 @@ public class YouTubeProvider implements MusicProvider {
     }
 
     @Override
-    @Cacheable(cacheNames = CacheNames.SEARCH, key = "'youtube:' + #query")
+    @Cacheable(cacheNames = CacheNames.YT_SEARCH, key = "'youtube:' + #query")
     public List<ProviderTrack> search(SearchQuery query) {
         return searchVideos(query.text(), Math.min(query.limit(), 50), null);
     }
 
     /** Searches only inside one channel, e.g. an artist's auto-generated "Artist - Topic" (YouTube Music) channel. */
-    @Cacheable(cacheNames = CacheNames.SEARCH, key = "'youtube:ch:' + #channelId + ':' + #text")
+    @Cacheable(cacheNames = CacheNames.YT_SEARCH, key = "'youtube:ch:' + #channelId + ':' + #text")
     public List<ProviderTrack> searchChannel(String channelId, String text, int limit) {
         return searchVideos(text, Math.min(limit, 25), channelId);
     }
@@ -182,20 +205,43 @@ public class YouTubeProvider implements MusicProvider {
 
     private JsonNode call(int cost, java.util.function.Function<org.springframework.web.util.UriBuilder, java.net.URI> uri) {
         if (!enabled()) throw new ProviderUnavailableException("YouTube not configured");
-        reserve(cost);
-        return http.get()
-                .uri(b -> {
-                    b.queryParam("key", config.apiKey());
-                    return uri.apply(b);
-                })
-                .retrieve()
-                .onStatus(HttpStatusCode::isError, (req, res) -> {
-                    int code = res.getStatusCode().value();
-                    if (code == 403) unitsUsed.set(dailyBudget);
-                    if (cost == SEARCH_COST && (code == 403 || code == 429)) searchBlockedDay = today();
-                    throw new ProviderUnavailableException("YouTube HTTP " + code);
-                })
-                .body(JsonNode.class);
+        java.net.URI target = uri.apply(UriComponentsBuilder.fromUriString(BASE_URL));
+        String endpoint = target.getPath().substring(target.getPath().lastIndexOf('/') + 1);
+        return inFlight.run(target.toString(), () -> execute(endpoint, cost, target), () -> {
+            sharedToday.incrementAndGet();
+            meters.counter("sargam.youtube.requests", "endpoint", endpoint, "outcome", "shared").increment();
+        });
+    }
+
+    private JsonNode execute(String endpoint, int cost, java.net.URI target) {
+        try {
+            reserve(cost);
+        } catch (ProviderUnavailableException e) {
+            blockedToday.incrementAndGet();
+            meters.counter("sargam.youtube.requests", "endpoint", endpoint, "outcome", "blocked").increment();
+            throw e;
+        }
+        callsToday.computeIfAbsent(endpoint, k -> new AtomicLong()).incrementAndGet();
+        meters.counter("sargam.youtube.quota.units", "endpoint", endpoint).increment(cost);
+        java.net.URI withKey = UriComponentsBuilder.fromUri(target).queryParam("key", config.apiKey()).build(true).toUri();
+        try {
+            JsonNode body = http.get()
+                    .uri(withKey)
+                    .retrieve()
+                    .onStatus(HttpStatusCode::isError, (req, res) -> {
+                        int code = res.getStatusCode().value();
+                        if (code == 403) unitsUsed.set(dailyBudget);
+                        if (cost == SEARCH_COST && (code == 403 || code == 429)) searchBlockedDay = today();
+                        throw new ProviderUnavailableException("YouTube HTTP " + code);
+                    })
+                    .body(JsonNode.class);
+            meters.counter("sargam.youtube.requests", "endpoint", endpoint, "outcome", "ok").increment();
+            return body;
+        } catch (RuntimeException e) {
+            errorsToday.incrementAndGet();
+            meters.counter("sargam.youtube.requests", "endpoint", endpoint, "outcome", "error").increment();
+            throw e;
+        }
     }
 
     private void reserve(int cost) {
@@ -203,10 +249,32 @@ public class YouTubeProvider implements MusicProvider {
         if (!day.equals(budgetDay)) {
             budgetDay = day;
             unitsUsed.set(0);
+            callsToday.clear();
+            sharedToday.set(0);
+            blockedToday.set(0);
+            errorsToday.set(0);
+            warnedToday.set(false);
         }
-        if (unitsUsed.addAndGet(cost) > dailyBudget) {
+        int used = unitsUsed.addAndGet(cost);
+        if (used > dailyBudget) {
             throw new ProviderUnavailableException("YouTube daily quota budget exhausted");
         }
+        if (used >= dailyBudget * 0.8 && warnedToday.compareAndSet(false, true)) {
+            log.warn("youtube_quota_high used={} budget={}", used, dailyBudget);
+        }
+    }
+
+    public record QuotaSnapshot(LocalDate day, int unitsUsed, int dailyBudget, int unitsRemaining, boolean searchAvailable,
+                                Map<String, Long> callsByEndpoint, long sharedRequests, long blockedRequests, long errors) {
+    }
+
+    public QuotaSnapshot snapshot() {
+        boolean current = today().equals(budgetDay);
+        int used = current ? Math.min(unitsUsed.get(), dailyBudget) : 0;
+        Map<String, Long> calls = new java.util.TreeMap<>();
+        if (current) callsToday.forEach((k, v) -> calls.put(k, v.get()));
+        return new QuotaSnapshot(today(), used, dailyBudget, dailyBudget - used, searchAvailable(), calls,
+                current ? sharedToday.get() : 0, current ? blockedToday.get() : 0, current ? errorsToday.get() : 0);
     }
 
     public int unitsUsedToday() {

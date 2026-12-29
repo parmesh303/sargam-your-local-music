@@ -27,6 +27,7 @@ public class SearchService {
     private final List<MusicProvider> providers;
     private final FanOut fanOut;
     private final SongMerger merger;
+    private final SingleFlight<MultiSearch> inFlight = new SingleFlight<>();
 
     public SearchService(List<MusicProvider> providers, FanOut fanOut, SongMerger merger) {
         this.providers = providers;
@@ -66,6 +67,11 @@ public class SearchService {
     }
 
     MultiSearch searchAll(String text, Integer year, List<MusicProvider> targets) {
+        String key = text.toLowerCase() + "|" + year + "|" + targets.stream().map(p -> p.id().id()).toList();
+        return inFlight.run(key, () -> searchProviders(text, year, targets), () -> { });
+    }
+
+    private MultiSearch searchProviders(String text, Integer year, List<MusicProvider> targets) {
         Map<String, Supplier<List<ProviderTrack>>> tasks = new LinkedHashMap<>();
         List<ProviderStatus> statuses = new ArrayList<>();
         for (MusicProvider p : targets) {
