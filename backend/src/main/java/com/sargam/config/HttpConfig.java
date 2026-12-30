@@ -11,15 +11,18 @@ import org.springframework.web.client.RestClient;
 @Configuration
 public class HttpConfig {
 
-    /** Shared outbound client with strict timeouts; providers derive their own via {@code mutate()}. */
+    /**
+     * Shared outbound client. Provider fan-out has its own outer deadline; these transport
+     * timeouts allow ordinary provider responses time to arrive while still bounding stalled I/O.
+     */
     @Bean
     public RestClient baseRestClient() {
         HttpClient http = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(2))
+                .connectTimeout(Duration.ofSeconds(5))
                 .followRedirects(HttpClient.Redirect.NORMAL)
                 .build();
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(http);
-        factory.setReadTimeout(Duration.ofSeconds(4));
+        factory.setReadTimeout(Duration.ofSeconds(8));
         return RestClient.builder()
                 .requestFactory(factory)
                 .defaultHeader("User-Agent", "Sargam/0.1 (+https://sargam.example)")
