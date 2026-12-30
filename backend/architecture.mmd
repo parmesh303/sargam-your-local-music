@@ -1,0 +1,53 @@
+flowchart TB
+    subgraph Client["User's browser"]
+        UI["Next.js 16 frontend<br/>(React 19, Tailwind)"]
+        LS[("localStorage<br/>library · playlists · favourites<br/>visitor ID · saved YT matches")]
+        YTP["YouTube IFrame Player<br/>(official embed)"]
+        SPP["Spotify embed"]
+        AUD["HTML5 audio<br/>(Apple 30s preview)"]
+        UI <--> LS
+        UI --> YTP & SPP & AUD
+    end
+
+    subgraph Web["Next.js server"]
+        SSR["Server components<br/>'use cache' + cacheLife"]
+        RW["Rewrite /api/v1/* → backend"]
+    end
+
+    subgraph API["Spring Boot 3 backend · Java 21 · virtual threads"]
+        RL["RateLimitFilter<br/>per-IP, internal-token bypass"]
+        CTRL["Controllers<br/>Music · Presence · Quota"]
+        SVC["Services<br/>Search · Home · Feed · Catalog · Credits"]
+        SF["SingleFlight<br/>shares concurrent identical calls"]
+        CACHE[("Caffeine caches<br/>search · feeds · songs · ytSearch 24h")]
+        STORE[("Disk<br/>data/youtube-resolved.json<br/>data/visits.txt")]
+        PRES["PresenceService<br/>online · listening · visits"]
+        QUOTA["YouTube quota tracker<br/>Micrometer metrics · /admin/youtube-quota"]
+        FAN["FanOut<br/>parallel calls + timeouts"]
+        RL --> CTRL --> SVC
+        CTRL --> PRES
+        SVC --> SF --> FAN
+        SVC <--> CACHE
+        SVC <--> STORE
+        PRES --> STORE
+        FAN --> QUOTA
+    end
+
+    subgraph Ext["External providers"]
+        IT["iTunes Search API<br/>catalogue · previews"]
+        AC["Apple Music RSS<br/>India charts"]
+        YT["YouTube Data API v3<br/>search · videos"]
+        SP["Spotify Web API<br/>(optional)"]
+        DZ["Deezer<br/>artist images · related"]
+        MB["MusicBrainz"]
+        WK["Wikipedia<br/>credits"]
+    end
+
+    UI -- "page requests" --> SSR
+    UI -- "client fetch: search, resolve, presence" --> RW
+    SSR -- "X-Sargam-Internal" --> RL
+    RW --> RL
+    FAN --> IT & AC & YT & SP & DZ & MB & WK
+    YTP -. streams .-> YTE[(YouTube)]
+    SPP -. streams .-> SPE[(Spotify)]
+    AUD -. streams .-> APE[(Apple CDN)]

@@ -1,0 +1,34 @@
+flowchart TD
+    A([User opens Sargam]) --> B[Home page<br/>Trending Hindi · charts · genre rows · singers · albums]
+    B --> HB[[Heartbeat every 30s<br/>online · listening · visits shown in footer]]
+
+    B --> C{What next?}
+    C -->|Search| D[Type in search box<br/>autocomplete suggestions]
+    D --> E[Search results<br/>filters: singer · movie · year · provider]
+    C -->|Browse| F[Genres · Decades · Charts<br/>Artists · Albums · Karaoke]
+    C -->|Library| G[Favourites · Favourite artists<br/>Playlists · Recent]
+
+    E --> H[Song page<br/>credits · album · related]
+    F --> H
+    G --> H
+    E --> P
+    F --> P
+    H --> P[Press Play]
+
+    P --> Q{Is the YouTube ID known?<br/>song data · browser · server store}
+    Q -->|Yes| YT[Play full song in the<br/>YouTube Music embed]
+    Q -->|No| R[Backend lookup<br/>album search first, then song search]
+    R -->|Found| S[Save the match<br/>browser + server disk] --> YT
+    R -->|Search quota used up| T{Spotify available?}
+    R -->|Not found| T
+    T -->|Yes| SP[Spotify embed]
+    T -->|No| U{Apple preview playable?}
+    U -->|Yes| AP[30-second Apple preview]
+    U -->|No| X[Couldn't load here –<br/>play on YouTube Music ↗]
+
+    YT --> PL[Player bar<br/>queue · shuffle · repeat · seek · volume<br/>draggable floating player · full screen]
+    SP --> PL
+    AP --> PL
+    PL --> L[Like · add to playlist<br/>favourite artist]
+    L --> LS[(Saved in browser localStorage<br/>kept until site data is cleared)]
+    PL -->|Close| CL[Pause and hide player<br/>Play reopens it]
