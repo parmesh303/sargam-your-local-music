@@ -39,7 +39,7 @@ sargam:
   cors-allowed-origins: ${SARGAM_CORS_ORIGINS:http://localhost:3000}
   internal-token: ${SARGAM_INTERNAL_TOKEN:}
   # Provider operations can involve sequential API calls (e.g. YouTube search + duration lookup).
-  provider-timeout: 20s
+  provider-timeout: 12s
   rate-limit:
     requests-per-minute: ${SARGAM_RATE_LIMIT:120}
     expensive-requests-per-minute: ${SARGAM_RATE_LIMIT_EXPENSIVE:30}
